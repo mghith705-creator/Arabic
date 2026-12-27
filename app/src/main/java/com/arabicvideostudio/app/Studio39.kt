@@ -40,6 +40,9 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Slider
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -883,9 +886,16 @@ fun StoryboardPreview(project: VideoProject,
         Text("الحركة: " + motionDescription38(scene),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-        LinearProgressIndicator(
-            progress = { storyboardProgress(project.scenes, timeMs) },
-            modifier = Modifier.fillMaxWidth().height(8.dp))
+        // 6.1: the timeline is scrubbable (was a read-only progress bar).
+        // Dragging pauses playback so the preview lands exactly where chosen.
+        val spanMs = maxOf(totalMs, 1L)
+        Slider(
+            value = timeMs.coerceIn(0L, spanMs).toFloat(),
+            onValueChange = { playing = false; timeMs = it.toLong() },
+            valueRange = 0f..spanMs.toFloat(),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .semantics { contentDescription =
+                    "موضع المعاينة القصصية، اسحب للتنقل" })
         Row(verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             IconButton(onClick = {
