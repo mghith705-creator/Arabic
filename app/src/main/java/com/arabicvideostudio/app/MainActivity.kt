@@ -5106,7 +5106,9 @@ fun ProjectEditorContent(
             onEditScene = { index -> openSceneAt(index) },
             onNavigate = onNavigate)
         Spacer(Modifier.height(14.dp))
-        if (lastExportPath == null || !File(lastExportPath!!).exists()) {
+        // 6.0: file checks run off the main thread (were called in composition).
+        val previewFileExists = rememberFileExists(lastExportPath)
+        if (lastExportPath == null || !previewFileExists) {
             EmptyState(Icons.Default.SmartDisplay, "لا فيديو للمعاينة بعد",
                 "صدّر المشروع أولًا وستظهر المعاينة هنا مباشرة.",
                 actionLabel = "إلى التصدير",
@@ -5114,7 +5116,7 @@ fun ProjectEditorContent(
         }
         // ---- Preview of last export (stage 10) ----
         val previewPath = lastExportPath
-        if (previewPath != null && File(previewPath).exists()) {
+        if (previewPath != null && previewFileExists) {
             Spacer(Modifier.height(12.dp))
             Row(Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {

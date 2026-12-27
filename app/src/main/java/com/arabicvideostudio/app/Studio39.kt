@@ -729,23 +729,16 @@ fun StoryboardSceneImage(scene: Scene, modifier: Modifier) {
     val videoUri = scene.videoUri
     val preferred = scene.preferredMedia
     // 4.3: respect preferredMedia; distinguish loading from failure.
+    // 6.0: frames come from StoryboardFrameCache, so revisiting a scene
+    // (or playback looping) shows the frame at once with no re-decode.
+    val initialFrame = remember(imageUri, videoUri, preferred) {
+        cachedStoryboardFrame(imageUri, videoUri, preferred) }
     val state by produceState<Pair<Bitmap?, Boolean>>(
-        null to false, imageUri, videoUri, preferred) {
-        val bmp = kotlinx.coroutines.withContext(
+        if (initialFrame != null) initialFrame to true else null to false,
+        imageUri, videoUri, preferred) {
+        val bmp = initialFrame ?: kotlinx.coroutines.withContext(
             kotlinx.coroutines.Dispatchers.IO) {
-            val order = if (preferred == "video")
-                listOf("video", "image") else listOf("image", "video")
-            var result: Bitmap? = null
-            for (kind in order) {
-                result = when (kind) {
-                    "image" -> if (imageUri.isNotBlank())
-                        decodeDownsampled(context, imageUri, 720) else null
-                    else -> if (videoUri.isNotBlank())
-                        storyboardVideoFrame(context, videoUri) else null
-                }
-                if (result != null) break
-            }
-            result
+            loadStoryboardFrame(context, imageUri, videoUri, preferred)
         }
         value = bmp to true
     }
@@ -822,9 +815,14 @@ fun StoryboardPreview(project: VideoProject,
     val cues = remember(project.subtitlesSrt) {
         parseSrt(project.subtitlesSrt).first }
     LaunchedEffect(playing, speed, project.id) {
+        // 6.0: advance by real elapsed time, so a late tick never makes
+        // playback run slower than the chosen speed.
+        var last = System.nanoTime()
         while (playing) {
             delay(100)
-            timeMs += 100L * speed
+            val now = System.nanoTime()
+            timeMs += playbackAdvanceMs((now - last) / 1_000_000L, speed)
+            last = now
             if (timeMs >= totalMs) {
                 timeMs = totalMs
                 playing = false
