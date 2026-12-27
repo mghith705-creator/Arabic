@@ -2687,7 +2687,7 @@ fun StudioApp() {
                     "البيانات فُقدت. استورد نسخة احتياطية من الإعدادات."
             store.restoredFromBackup ->
                 "استُعيدت مشاريعك من النسخة الاحتياطية التلقائية"
-            else -> "") }
+            else -> "" }) }
     var section by remember { mutableStateOf(EditorSection.SCENES) }
     val systemDark = isSystemInDarkTheme()
     // 1.4: theme + onboarding + hints persisted (fixes 1.3 theme limit)
