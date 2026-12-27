@@ -690,6 +690,52 @@ fun projectsIntegrityProblems(json: String?): List<String> {
     return problems
 }
 
+/** Outcome of attempting to recover projects from every stored copy. */
+enum class ProjectLoadStatus { OK, RESTORED_FROM_BACKUP, DATA_LOST, EMPTY }
+
+/**
+ * 2.0/4.3 pure recovery resolver (unit-tested): tries each candidate in
+ * order (main file, .bak file, SharedPreferences copy, prefs backup copy),
+ * parsing + integrity-checking each. Returns the first sound payload, or a
+ * status that tells the caller whether data was genuinely lost (a copy
+ * existed but none parsed) versus a clean first run (nothing existed).
+ * Keeping this free of Context makes the recovery logic fully testable.
+ */
+data class RecoveryResult(
+    val projects: List<VideoProject>,
+    val status: ProjectLoadStatus,
+    val chosenJson: String?
+)
+
+fun recoverProjects(candidates: List<String?>): RecoveryResult {
+    val cap = 33_554_432L
+    var anyExisted = false
+    candidates.forEachIndexed { index, json ->
+        if (json.isNullOrBlank() || json.length > cap) return@forEachIndexed
+        anyExisted = true
+        val parsed = runCatching { parseProjects(json) }.getOrNull()
+            ?: return@forEachIndexed
+        val ids = parsed.map { it.id }
+        val sound = ids.none { it.isBlank() } &&
+            ids.distinct().size == ids.size &&
+            parsed.all { p ->
+                p.scenes.map { it.id }.distinct().size == p.scenes.size &&
+                p.scenes.all { it.duration in 1..600 }
+            }
+        if (sound) {
+            val status = if (index > 0 && parsed.isNotEmpty())
+                ProjectLoadStatus.RESTORED_FROM_BACKUP
+            else ProjectLoadStatus.OK
+            return RecoveryResult(parsed, status, json)
+        }
+    }
+    return RecoveryResult(
+        emptyList(),
+        if (anyExisted) ProjectLoadStatus.DATA_LOST else ProjectLoadStatus.EMPTY,
+        null
+    )
+}
+
 class ProjectStore(context: Context) {
     private val prefs = context.getSharedPreferences("studio_projects", Context.MODE_PRIVATE)
     private val mainFile = File(context.filesDir, "projects.json")
@@ -700,6 +746,12 @@ class ProjectStore(context: Context) {
 
     var restoredFromBackup: Boolean = false
         private set
+    /** True when a stored copy existed but none could be parsed: the user
+     *  likely lost data and should be warned / offered a backup import. */
+    var dataLossDetected: Boolean = false
+        private set
+    var loadStatus: ProjectLoadStatus = ProjectLoadStatus.EMPTY
+        private set
 
     fun load(): List<VideoProject> = runCatching { loadInternal() }
         .getOrDefault(emptyList())
@@ -709,6 +761,9 @@ class ProjectStore(context: Context) {
         // copies from <=1.5 so existing installs migrate without data loss.
         // 4.3: one parse per candidate (was two) + a size cap so a
         // corrupt/huge file can never ANR/OOM the first composition.
+        // 5.7: recovery logic extracted to the pure, unit-tested
+        // recoverProjects() so data-loss is reported instead of silently
+        // dropping every project.
         fun readCapped(file: File): String? = runCatching {
             if (file.exists() && file.length() in 1..33_554_432L)
                 file.readText(Charsets.UTF_8) else null }.getOrNull()
@@ -716,26 +771,12 @@ class ProjectStore(context: Context) {
             readCapped(mainFile), readCapped(backupFile),
             prefs.getString("projects", null),
             prefs.getString("projects_backup", null))
-        candidates.forEachIndexed { index, json ->
-            if (json.isNullOrBlank() || json.length > 33_554_432)
-                return@forEachIndexed
-            val parsed = runCatching { parseProjects(json) }
-                .getOrNull() ?: return@forEachIndexed
-            val ids = parsed.map { it.id }
-            val sound = ids.none { it.isBlank() } &&
-                ids.distinct().size == ids.size &&
-                parsed.all { p ->
-                    p.scenes.map { it.id }.distinct().size ==
-                        p.scenes.size &&
-                    p.scenes.all { it.duration in 1..600 } }
-            if (sound) {
-                lastSavedJson = json
-                if (index > 0 && parsed.isNotEmpty())
-                    restoredFromBackup = true
-                return parsed
-            }
-        }
-        return emptyList()
+        val result = recoverProjects(candidates)
+        lastSavedJson = result.chosenJson ?: lastSavedJson
+        restoredFromBackup = result.status == ProjectLoadStatus.RESTORED_FROM_BACKUP
+        dataLossDetected = result.status == ProjectLoadStatus.DATA_LOST
+        loadStatus = result.status
+        return result.projects
     }
 
     fun save(projects: List<VideoProject>) {
@@ -751,12 +792,11 @@ class ProjectStore(context: Context) {
             val ok = atomicWriteText(mainFile, json)
             // Mirror into SharedPreferences too: extra recovery copy and
             // downgrade compatibility with <=1.5 builds.
-            val editor = prefs.edit()
-            val previous = prefs.getString("projects", null)
-            if (!previous.isNullOrBlank() && previous != json) {
-                editor.putString("projects_backup", previous)
-            }
-            editor.putString("projects", json).apply()
+            // 5.8 storage: no longer copies the previous JSON into
+            // "projects_backup" on every save. That copy duplicated the
+            // .bak file and doubled the SharedPreferences write size.
+            // The recovery chain still READS projects_backup for old installs.
+            prefs.edit().putString("projects", json).apply()
             if (ok) lastSavedJson = json
     }
 }
@@ -1302,6 +1342,24 @@ fun sceneHasFilter(scene: Scene): Boolean =
 // ---------------------------------------------------------------------------
 
 /** Dirty check: write only when serialized content actually changed. */
+/** 5.8 storage (pure, unit-tested): decides whether the previous cached
+ *  render for a project can be deleted after a newer render replaced it.
+ *  Only deletes a file that is ours (arabic_video_*.mp4 directly in
+ *  cacheDir), differs from the new render, and is not referenced by export
+ *  history. Returns null when it must be kept. */
+fun supersededExportFile(previousPath: String?, newPath: String,
+                         cacheDir: File,
+                         historyPaths: Collection<String>): File? {
+    if (previousPath.isNullOrBlank() || previousPath == newPath) return null
+    if (previousPath in historyPaths) return null
+    val file = File(previousPath)
+    val ours = file.name.startsWith("arabic_video_") &&
+        file.name.endsWith(".mp4")
+    if (!ours || file.parentFile?.absolutePath != cacheDir.absolutePath)
+        return null
+    return file
+}
+
 fun shouldSaveProjects(previousJson: String?, newJson: String): Boolean =
     previousJson != newJson
 
@@ -2623,8 +2681,13 @@ fun StudioApp() {
     var selectedId by remember { mutableStateOf<String?>(null) }
     var showNew by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf(
-        if (store.restoredFromBackup)
-            "استُعيدت مشاريعك من النسخة الاحتياطية التلقائية" else "") }
+        when {
+            store.dataLossDetected ->
+                "تعذّر استعادة مشاريعك من أي نسخة محفوظة؛ قد تكون " +
+                    "البيانات فُقدت. استورد نسخة احتياطية من الإعدادات."
+            store.restoredFromBackup ->
+                "استُعيدت مشاريعك من النسخة الاحتياطية التلقائية"
+            else -> "" }) }
     var section by remember { mutableStateOf(EditorSection.SCENES) }
     val systemDark = isSystemInDarkTheme()
     // 1.4: theme + onboarding + hints persisted (fixes 1.3 theme limit)
@@ -4057,13 +4120,16 @@ fun ProjectEditorContent(
                         val expectedSec = target.scenes.filter {
                             it.imageUri.isNotBlank() || it.videoUri.isNotBlank()
                         }.sumOf { it.duration }
-                        probeLines = runCatching { probeExportedFile(
-                            path, expectedSec, pw, ph) }
-                            .getOrDefault(listOf(
-                                "✗ تعذر فحص الملف المُصدَّر"))
                         exportMessage = "اكتمل إنتاج الفيديو، جارٍ حفظه " +
                             "في معرض الهاتف (Movies/ArabicVideoStudio)..."
                         Thread { runCatching {
+                            // 5.8: probe off the UI thread (it was run
+                            // synchronously here before); result posted back.
+                            val lines = runCatching { probeExportedFile(
+                                path, expectedSec, pw, ph) }
+                                .getOrDefault(listOf(
+                                    "✗ تعذر فحص الملف المُصدَّر"))
+                            handler.post { probeLines = lines }
                             val mediaUri = saveToMediaStore(
                                 context, outFile, displayName)
                             val record = ExportRecord(
@@ -8614,17 +8680,28 @@ fun startLocalMp4Export(
                     composition: Composition, exportResult: ExportResult) {
                     finished = true
                     val expectedSec = (totalDurationMs / 1000).toInt()
-                    if (!verifyOutputFile(output.absolutePath,
-                            expectedSec)) {
-                        output.delete()
-                        onFailure("اكتمل الترميز لكن ملف الإخراج " +
-                            "غير صالح؛ حُذف الملف الجزئي")
-                        return
-                    }
-                    onProgress(100)
-                    onStatus("اكتمل الترميز وتُحقق من الملف، " +
-                        "جارٍ تجهيز ملف الحفظ...")
-                    onComplete(output.absolutePath)
+                    // 5.8: verification probes the file with
+                    // MediaMetadataRetriever (disk + decoder work). It used
+                    // to run here on the main thread, freezing the UI at
+                    // the end of every export. Now it runs on a worker and
+                    // the outcome is posted back to the main thread.
+                    Thread {
+                        val valid = runCatching {
+                            verifyOutputFile(output.absolutePath,
+                                expectedSec) }.getOrDefault(false)
+                        handler.post {
+                            if (!valid) {
+                                output.delete()
+                                onFailure("اكتمل الترميز لكن ملف الإخراج " +
+                                    "غير صالح؛ حُذف الملف الجزئي")
+                                return@post
+                            }
+                            onProgress(100)
+                            onStatus("اكتمل الترميز وتُحقق من الملف، " +
+                                "جارٍ تجهيز ملف الحفظ...")
+                            onComplete(output.absolutePath)
+                        }
+                    }.start()
                 }
                 override fun onError(
                     composition: Composition,
@@ -8866,9 +8943,19 @@ class ExportService : Service() {
                                     target.musicAudioUri)).map {
                                 if (it.isBlank()) 0L
                                 else uriSizeBytes(applicationContext, it) }
-                            RenderCacheStore(applicationContext).save(
-                                target.id,
+                            // 5.8 storage: read the previous render path
+                            // BEFORE overwriting it, so it can be deleted.
+                            val cacheStore = RenderCacheStore(applicationContext)
+                            val previous = cacheStore.lastPath(target.id)
+                            cacheStore.save(target.id,
                                 renderInputHash(project, sizes), path)
+                            // Delete only after save, so a crash can't leave
+                            // the cache pointing at a deleted file.
+                            supersededExportFile(previous, path,
+                                applicationContext.cacheDir,
+                                ExportHistoryStore(applicationContext)
+                                    .load().map { it.filePath })
+                                ?.delete()
                         }
                         ExportState.resultPath = path
                         ExportState.progress = 100
