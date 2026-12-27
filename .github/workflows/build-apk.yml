@@ -49,17 +49,36 @@ jobs:
           set -o pipefail
           gradle testDebugUnitTest --stacktrace 2>&1 | tee gradle-test.log
 
-      - name: Publish test failures
+      # Surface the real cause as annotations (readable through the checks
+      # API) because the raw job log is not always downloadable.
+      - name: Publish test and compile failures
         if: failure()
+        shell: bash
         run: |
           python3 - <<'PY'
-          import glob, xml.etree.ElementTree as ET
+          import glob, os, xml.etree.ElementTree as ET
+          def emit(title, msg):
+              msg = (msg or '').replace('\r', ' ').replace('\n', ' ')[:500]
+              print(f"::error title={title}::{msg}")
+          count = 0
           for f in glob.glob('app/build/test-results/testDebugUnitTest/*.xml'):
               for tc in ET.parse(f).getroot().iter('testcase'):
                   for fail in list(tc.findall('failure')) + list(tc.findall('error')):
-                      msg = (fail.get('message') or 'test failed').replace('\n', ' ')[:400]
-                      loc = next((ln.strip() for ln in (fail.text or '').splitlines() if '.kt:' in ln), '')
-                      print(f"::error title={tc.get('classname')}::{tc.get('name')}: {msg} @ {loc}")
+                      count += 1
+                      emit(tc.get('classname') or 'test', tc.get('name') + ': ' + (fail.get('message') or 'failed'))
+          lines = []
+          if os.path.exists('gradle-test.log'):
+              lines = open('gradle-test.log', encoding='utf-8', errors='replace').read().splitlines()
+          seen = 0
+          for i, ln in enumerate(lines):
+              t = ln.strip()
+              if t.startswith('e: ') or 'What went wrong' in t or 'FAILED' in t or 'Could not' in t or t.startswith('> ') or 'error:' in t:
+                  nxt = ' | '.join(x.strip() for x in lines[i+1:i+3]) if 'What went wrong' in t else ''
+                  emit('gradle', (t + ' ' + nxt).strip())
+                  seen += 1
+                  if seen >= 40:
+                      break
+          print(f"published {count} test failures and {seen} gradle error lines")
           PY
 
       - name: Build debug APK
