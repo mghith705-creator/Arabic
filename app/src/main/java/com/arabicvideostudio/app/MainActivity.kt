@@ -4030,14 +4030,20 @@ fun ProjectEditorContent(
         ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
         val sourcePath = completedExportPath
         if (uri != null && sourcePath != null) {
-            runCatching {
-                File(sourcePath).inputStream().use { input ->
-                    context.contentResolver.openOutputStream(uri)?.use { output ->
-                        input.copyTo(output)
-                    } ?: error("تعذر فتح ملف الحفظ")
-                }
-            }.onSuccess { exportMessage = "تم حفظ الفيديو MP4 على الهاتف" }
-             .onFailure { exportMessage = "فشل نسخ الفيديو: ${it.localizedMessage}" }
+            // 6.2: copying a whole MP4 used to block the UI thread here.
+            // The copy runs on a worker; the result is posted back.
+            val mainHandler = Handler(Looper.getMainLooper())
+            Thread {
+                val message = runCatching {
+                    File(sourcePath).inputStream().use { input ->
+                        context.contentResolver.openOutputStream(uri)?.use { output ->
+                            input.copyTo(output)
+                        } ?: error("تعذر فتح ملف الحفظ")
+                    }
+                }.fold({ "تم حفظ الفيديو MP4 على الهاتف" },
+                    { "فشل نسخ الفيديو: ${it.localizedMessage}" })
+                mainHandler.post { exportMessage = message }
+            }.start()
         }
         completedExportPath = null
     }
@@ -5141,7 +5147,9 @@ fun ProjectEditorContent(
             Spacer(Modifier.height(8.dp))
             // 6.0: VideoView keeps playing (and its audio) after the app goes
             // to the background; pause it on ON_STOP.
-            val previewVideo = remember(previewPath) { arrayOfNulls<VideoView>(1) }
+            // Stable holder: the VideoView is created once by the factory, so the
+            // reference must not be re-keyed when previewPath changes.
+            val previewVideo = remember { arrayOfNulls<VideoView>(1) }
             val lifecycleOwner = LocalLifecycleOwner.current
             DisposableEffect(lifecycleOwner, previewPath) {
                 val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -5215,13 +5223,22 @@ fun ProjectEditorContent(
                     Spacer(Modifier.width(6.dp)); Text("حفظ نسخة...")
                 }
                 OutlinedButton(onClick = {
+                    // 6.2: probing reads the whole file; run it off the UI
+                    // thread and post the checklist back.
                     val (pw, ph) = outputSizeFor(
                         project.platform, project.resolution)
-                    probeLines = probeExportedFile(previewPath,
-                        project.scenes.filter {
-                            it.imageUri.isNotBlank() ||
-                                it.videoUri.isNotBlank()
-                        }.sumOf { it.duration }, pw, ph)
+                    val expectedSec = project.scenes.filter {
+                        it.imageUri.isNotBlank() ||
+                            it.videoUri.isNotBlank()
+                    }.sumOf { it.duration }
+                    val mainHandler = Handler(Looper.getMainLooper())
+                    Thread {
+                        val lines = runCatching { probeExportedFile(
+                            previewPath, expectedSec, pw, ph) }
+                            .getOrDefault(listOf(
+                                "✗ تعذر فحص الملف المُصدَّر"))
+                        mainHandler.post { probeLines = lines }
+                    }.start()
                 }, modifier = Modifier.heightIn(min = 48.dp)) {
                     Icon(Icons.Default.FactCheck,
                         contentDescription = "فحص الملف المُصدَّر")
