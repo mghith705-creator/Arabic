@@ -46,6 +46,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -854,6 +856,7 @@ fun StoryboardPreview(project: VideoProject,
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Box(Modifier.fillMaxWidth(if (vertical) 0.62f else 1f)
                 .aspectRatio(if (vertical) 9f / 16f else 16f / 9f)
+                .display3D(RoundedCornerShape(18.dp))
                 .clip(RoundedCornerShape(18.dp))) {
                 StoryboardSceneImage(scene, Modifier.fillMaxSize())
                 if (cue != null) Box(
@@ -903,16 +906,19 @@ fun StoryboardPreview(project: VideoProject,
             }, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Default.SkipPrevious,
                     contentDescription = "المشهد السابق") }
-            IconButton(onClick = {
+            // 6.3: prominent gold play/pause, the primary control of the preview.
+            FilledIconButton(onClick = {
                 if (!playing && timeMs >= totalMs) timeMs = 0L
                 playing = !playing
-            }, modifier = Modifier.size(56.dp)) {
+            }, modifier = Modifier.size(60.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = StudioGoldBright,
+                    contentColor = StudioCharcoal)) {
                 Icon(if (playing) Icons.Default.Pause
                     else Icons.Default.PlayArrow,
                     contentDescription = if (playing) "إيقاف المعاينة"
                         else "تشغيل المعاينة القصصية",
-                    modifier = Modifier.size(36.dp),
-                    tint = MaterialTheme.colorScheme.primary) }
+                    modifier = Modifier.size(36.dp)) }
             IconButton(onClick = {
                 timeMs = storyboardJumpMs(project.scenes, timeMs, 1)
             }, modifier = Modifier.size(48.dp)) {
