@@ -792,12 +792,11 @@ class ProjectStore(context: Context) {
             val ok = atomicWriteText(mainFile, json)
             // Mirror into SharedPreferences too: extra recovery copy and
             // downgrade compatibility with <=1.5 builds.
-            val editor = prefs.edit()
-            val previous = prefs.getString("projects", null)
-            if (!previous.isNullOrBlank() && previous != json) {
-                editor.putString("projects_backup", previous)
-            }
-            editor.putString("projects", json).apply()
+            // 5.8 storage: no longer copies the previous JSON into
+            // "projects_backup" on every save. That copy duplicated the
+            // .bak file and doubled the SharedPreferences write size.
+            // The recovery chain still READS projects_backup for old installs.
+            prefs.edit().putString("projects", json).apply()
             if (ok) lastSavedJson = json
     }
 }
@@ -1343,6 +1342,24 @@ fun sceneHasFilter(scene: Scene): Boolean =
 // ---------------------------------------------------------------------------
 
 /** Dirty check: write only when serialized content actually changed. */
+/** 5.8 storage (pure, unit-tested): decides whether the previous cached
+ *  render for a project can be deleted after a newer render replaced it.
+ *  Only deletes a file that is ours (arabic_video_*.mp4 directly in
+ *  cacheDir), differs from the new render, and is not referenced by export
+ *  history. Returns null when it must be kept. */
+fun supersededExportFile(previousPath: String?, newPath: String,
+                         cacheDir: File,
+                         historyPaths: Collection<String>): File? {
+    if (previousPath.isNullOrBlank() || previousPath == newPath) return null
+    if (previousPath in historyPaths) return null
+    val file = File(previousPath)
+    val ours = file.name.startsWith("arabic_video_") &&
+        file.name.endsWith(".mp4")
+    if (!ours || file.parentFile?.absolutePath != cacheDir.absolutePath)
+        return null
+    return file
+}
+
 fun shouldSaveProjects(previousJson: String?, newJson: String): Boolean =
     previousJson != newJson
 
@@ -4103,13 +4120,16 @@ fun ProjectEditorContent(
                         val expectedSec = target.scenes.filter {
                             it.imageUri.isNotBlank() || it.videoUri.isNotBlank()
                         }.sumOf { it.duration }
-                        probeLines = runCatching { probeExportedFile(
-                            path, expectedSec, pw, ph) }
-                            .getOrDefault(listOf(
-                                "✗ تعذر فحص الملف المُصدَّر"))
                         exportMessage = "اكتمل إنتاج الفيديو، جارٍ حفظه " +
                             "في معرض الهاتف (Movies/ArabicVideoStudio)..."
                         Thread { runCatching {
+                            // 5.8: probe off the UI thread (it was run
+                            // synchronously here before); result posted back.
+                            val lines = runCatching { probeExportedFile(
+                                path, expectedSec, pw, ph) }
+                                .getOrDefault(listOf(
+                                    "✗ تعذر فحص الملف المُصدَّر"))
+                            handler.post { probeLines = lines }
                             val mediaUri = saveToMediaStore(
                                 context, outFile, displayName)
                             val record = ExportRecord(
@@ -8660,17 +8680,28 @@ fun startLocalMp4Export(
                     composition: Composition, exportResult: ExportResult) {
                     finished = true
                     val expectedSec = (totalDurationMs / 1000).toInt()
-                    if (!verifyOutputFile(output.absolutePath,
-                            expectedSec)) {
-                        output.delete()
-                        onFailure("اكتمل الترميز لكن ملف الإخراج " +
-                            "غير صالح؛ حُذف الملف الجزئي")
-                        return
-                    }
-                    onProgress(100)
-                    onStatus("اكتمل الترميز وتُحقق من الملف، " +
-                        "جارٍ تجهيز ملف الحفظ...")
-                    onComplete(output.absolutePath)
+                    // 5.8: verification probes the file with
+                    // MediaMetadataRetriever (disk + decoder work). It used
+                    // to run here on the main thread, freezing the UI at
+                    // the end of every export. Now it runs on a worker and
+                    // the outcome is posted back to the main thread.
+                    Thread {
+                        val valid = runCatching {
+                            verifyOutputFile(output.absolutePath,
+                                expectedSec) }.getOrDefault(false)
+                        handler.post {
+                            if (!valid) {
+                                output.delete()
+                                onFailure("اكتمل الترميز لكن ملف الإخراج " +
+                                    "غير صالح؛ حُذف الملف الجزئي")
+                                return@post
+                            }
+                            onProgress(100)
+                            onStatus("اكتمل الترميز وتُحقق من الملف، " +
+                                "جارٍ تجهيز ملف الحفظ...")
+                            onComplete(output.absolutePath)
+                        }
+                    }.start()
                 }
                 override fun onError(
                     composition: Composition,
@@ -8912,9 +8943,19 @@ class ExportService : Service() {
                                     target.musicAudioUri)).map {
                                 if (it.isBlank()) 0L
                                 else uriSizeBytes(applicationContext, it) }
-                            RenderCacheStore(applicationContext).save(
-                                target.id,
+                            // 5.8 storage: read the previous render path
+                            // BEFORE overwriting it, so it can be deleted.
+                            val cacheStore = RenderCacheStore(applicationContext)
+                            val previous = cacheStore.lastPath(target.id)
+                            cacheStore.save(target.id,
                                 renderInputHash(project, sizes), path)
+                            // Delete only after save, so a crash can't leave
+                            // the cache pointing at a deleted file.
+                            supersededExportFile(previous, path,
+                                applicationContext.cacheDir,
+                                ExportHistoryStore(applicationContext)
+                                    .load().map { it.filePath })
+                                ?.delete()
                         }
                         ExportState.resultPath = path
                         ExportState.progress = 100

@@ -24,16 +24,16 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # Android SDK is mandatory: AGP needs platform-35 + build-tools to
-      # compile and to run the local unit tests. The previous workflow
-      # omitted this and would fail on `assembleDebug`/`testDebugUnitTest`.
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
+      # GitHub's ubuntu-latest image ships an Android SDK at $ANDROID_HOME.
+      # We use it directly instead of android-actions/setup-android, which
+      # failed in CI run 52035394086 before any build step ran.
       - name: Accept licenses and install SDK packages
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKM" ]; then SDKM="$(command -v sdkmanager)"; fi
+          echo "Using sdkmanager: $SDKM"
+          yes | "$SDKM" --licenses >/dev/null || true
+          "$SDKM" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
 
       # No Gradle wrapper is committed; pin the distribution explicitly.
       - name: Set up Gradle
