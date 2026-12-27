@@ -5165,7 +5165,8 @@ fun ProjectEditorContent(
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             CinemaArchFrame(Modifier.fillMaxWidth(
                     if (isVertical) 0.62f else 1f)
-                .aspectRatio(if (isVertical) 9f / 16f else 16f / 9f)) {
+                .aspectRatio(if (isVertical) 9f / 16f else 16f / 9f)
+                .display3D(StudioArchShape)) {
             AndroidView(
                 factory = { ctx ->
                     VideoView(ctx).apply {
@@ -5204,14 +5205,16 @@ fun ProjectEditorContent(
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = {
+                Button(colors = prominentButtonColors(),
+                    elevation = prominentButtonElevation(), onClick = {
                     if (!shareVideoFile(context, File(previewPath), project.title))
                         exportMessage = "تعذّرت المشاركة"
                 }, modifier = Modifier.heightIn(min = 52.dp)) {
                     Icon(Icons.Default.Share, contentDescription = "مشاركة الفيديو")
                     Spacer(Modifier.width(6.dp)); Text("مشاركة")
                 }
-                OutlinedButton(onClick = {
+                Button(colors = prominentButtonColors(),
+                    elevation = prominentButtonElevation(), onClick = {
                     completedExportPath = previewPath
                     mp4Exporter.safeLaunch(exportFileName(project,
                         project.filenameTemplate,
@@ -5222,7 +5225,8 @@ fun ProjectEditorContent(
                         contentDescription = "حفظ نسخة بمكان آخر")
                     Spacer(Modifier.width(6.dp)); Text("حفظ نسخة...")
                 }
-                OutlinedButton(onClick = {
+                Button(colors = prominentButtonColors(),
+                    elevation = prominentButtonElevation(), onClick = {
                     // 6.2: probing reads the whole file; run it off the UI
                     // thread and post the checklist back.
                     val (pw, ph) = outputSizeFor(
