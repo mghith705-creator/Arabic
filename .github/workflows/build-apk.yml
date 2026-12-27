@@ -41,8 +41,13 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      # Full Gradle output is saved to an artifact so compile/config errors
+      # can be read even when the job log itself is unavailable.
       - name: Run unit tests
-        run: gradle testDebugUnitTest
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle testDebugUnitTest --stacktrace 2>&1 | tee gradle-test.log
 
       - name: Publish test failures
         if: failure()
@@ -58,7 +63,22 @@ jobs:
           PY
 
       - name: Build debug APK
-        run: gradle assembleDebug
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle assembleDebug --stacktrace 2>&1 | tee gradle-assemble.log
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-logs
+          path: |
+            gradle-test.log
+            gradle-assemble.log
+            app/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
