@@ -152,6 +152,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -3578,16 +3579,28 @@ fun Dashboard(
 fun ProjectThumbnail(project: VideoProject) {
     val context = LocalContext.current
     val uriString = project.scenes.firstOrNull { it.imageUri.isNotBlank() }?.imageUri
+    // 6.0: projects with only video clips fall back to the first clip frame,
+    // read through the shared frame cache so scrolling back is instant.
+    val videoUri = project.scenes.firstOrNull { it.videoUri.isNotBlank() }?.videoUri
     // 1.2: cache-first, downsampled to ~112px; LazyColumn already composes
     // only visible rows, so off-screen thumbnails are never decoded.
     val bitmap by produceState<Bitmap?>(
-        uriString?.let { ThumbnailCache.get(it, 112) }, uriString) {
-        if (value == null && !uriString.isNullOrBlank()) {
-            // 4.1: decode off the main thread (editor-open jank/ANR).
-            value = kotlinx.coroutines.withContext(
-                kotlinx.coroutines.Dispatchers.IO) {
-                decodeDownsampled(context, uriString, 112)
-            }?.also { ThumbnailCache.put(uriString, 112, it) }
+        uriString?.let { ThumbnailCache.get(it, 112) }, uriString, videoUri) {
+        if (value == null) {
+            value = when {
+                !uriString.isNullOrBlank() ->
+                    // 4.1: decode off the main thread (editor-open jank/ANR).
+                    kotlinx.coroutines.withContext(
+                        kotlinx.coroutines.Dispatchers.IO) {
+                        decodeDownsampled(context, uriString, 112)
+                    }?.also { ThumbnailCache.put(uriString, 112, it) }
+                !videoUri.isNullOrBlank() ->
+                    kotlinx.coroutines.withContext(
+                        kotlinx.coroutines.Dispatchers.IO) {
+                        loadStoryboardFrame(context, "", videoUri, "video")
+                    }
+                else -> null
+            }
         }
     }
     val bmp = bitmap
@@ -5126,6 +5139,18 @@ fun ProjectEditorContent(
                 MetaChip("$pvW×$pvH", Icons.Default.SmartDisplay)
             }
             Spacer(Modifier.height(8.dp))
+            // 6.0: VideoView keeps playing (and its audio) after the app goes
+            // to the background; pause it on ON_STOP.
+            val previewVideo = remember(previewPath) { arrayOfNulls<VideoView>(1) }
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner, previewPath) {
+                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP)
+                        runCatching { previewVideo[0]?.pause() }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
             // 2.1 adaptive player frame: 9:16 projects get a tall centred
             // frame, 16:9 the full width; both keep the project ratio.
             val isVertical = project.platform.contains("9:16")
@@ -5137,6 +5162,7 @@ fun ProjectEditorContent(
                 factory = { ctx ->
                     VideoView(ctx).apply {
                         tag = previewPath
+                        previewVideo[0] = this
                         // 4.1: a corrupt/unsupported preview file shows
                         // nothing instead of crashing the app.
                         setOnErrorListener { _, _, _ -> true }
